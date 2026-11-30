@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fill the patch list (factory, then 3rd party) into the Surge XT MOD panel javascript.
 
-usage: gen-patchlist.py <resources/data dir> <javascript template> <output js>
+usage: gen-patchlist.py <resources/data dir> <javascript template> <output js> [<patch list json>]
+
+The optional json holds [category, name] per patch in plugin order, for the pi-Stomp display.
 
 The ordering MUST match SurgeSynthProcessor::buildModPatchList(): factory patches, then 3rd party patches, each sorted by
 their path below their folder, bytewise after ASCII-lowercasing.
@@ -43,6 +45,7 @@ def macro_labels(path):
 
 def main():
     data_dir, template, out = sys.argv[1:4]
+    json_out = sys.argv[4] if len(sys.argv) > 4 else None
     patches = []
     for group, prefix in (("patches_factory", ""), ("patches_3rdparty", "3rd party / ")):
         root = os.path.join(data_dir, group)
@@ -64,6 +67,9 @@ def main():
     js = js.replace("/*__PATCHES__*/[]", json.dumps(patches, ensure_ascii=False, separators=(",", ":")))
     with open(out, "w", encoding="utf-8") as f:
         f.write(js)
+    if json_out:
+        with open(json_out, "w", encoding="utf-8") as f:
+            json.dump([p[:2] for p in patches], f, ensure_ascii=False, separators=(",", ":"))
     print("wrote %s (%d patches)" % (out, len(patches)))
 
 

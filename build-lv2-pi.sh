@@ -17,7 +17,7 @@
 #                                  on the pi-Stomp: apt xvfb x11vnc novnc websockify jalv matchbox + a service
 #                                  (also settable as WITH_X11=1)
 #   --knobs                        also build/install the old "Surge XT Knobs" plugin (LV2 knobs -> MIDI CC);
-#                                  off by default, Surge XT has its own control ports now (WITH_KNOBS=1)
+#                                  off by default, the pi-Stomp edits Surge XT's patch properties directly (WITH_KNOBS=1)
 #   --patches / --no-patches       install the patches + wavetables or not (default: asks, and installs
 #                                  them when you don't answer within 20 seconds; INSTALL_PATCHES=1|0)
 #   --no-progress                  show the raw compiler output instead of the progress bar
@@ -56,7 +56,7 @@ DO_BUILD=1
 DO_DEB=0
 WITH_FX="${WITH_FX:-0}"
 WITH_X11="${WITH_X11:-0}"
-WITH_KNOBS="${WITH_KNOBS:-0}"   # MIDI-CC Knobs plugin; obsolete now that Surge XT has its own control ports
+WITH_KNOBS="${WITH_KNOBS:-0}"   # MIDI-CC Knobs plugin; obsolete, the pi-Stomp edits Surge XT directly
 PANEL_SCALE="${PANEL_SCALE:-1.0}"
 PROGRESS=1
 INSTALL_PATCHES="${INSTALL_PATCHES:-ask}"
@@ -231,7 +231,7 @@ install_modgui() {
   python3 "$src/scale-css.py" "$src/stylesheet-surge-xt.css" "$dst/stylesheet-surge-xt.css" "$PANEL_SCALE"
   echo "    panel scale: $PANEL_SCALE"
   python3 "$src/gen-patchlist.py" "$REPO_DIR/resources/data" \
-     "$src/javascript-surge-xt.js" "$dst/javascript-surge-xt.js"
+     "$src/javascript-surge-xt.js" "$dst/javascript-surge-xt.js" "$bundle/surge-patches.json"
   cp "$src/modgui.ttl" "$bundle/modgui.ttl"
   if ! grep -q "modgui.ttl" "$bundle/manifest.ttl"; then
     printf '\n<https://surge-synthesizer.github.io/lv2/surge-xt>\n    rdfs:seeAlso <modgui.ttl> .\n' >> "$bundle/manifest.ttl"
@@ -383,18 +383,14 @@ if [[ $DO_BUILD -eq 1 ]]; then
     free -h
   fi
 
-  echo "==> Adding LV2 control ports (48 knobs) to Surge XT's own TTL"
   JUCE_DIR="$REPO_DIR/libs/JUCE"
   JUCE_PATCH="$REPO_DIR/resources/patches/juce-lv2-control-ports.patch"
-  if git -C "$JUCE_DIR" apply --check "$JUCE_PATCH" 2>/dev/null; then
-    git -C "$JUCE_DIR" apply "$JUCE_PATCH"
-  elif git -C "$JUCE_DIR" apply --check -R "$JUCE_PATCH" 2>/dev/null; then
-    echo "    (patch already applied)"
-  else
-    echo "WARNING: JUCE control-port patch does not apply; building without it" >&2
+  # Surge XT's controls reach the pi-Stomp as LV2 patch properties now; take the old control-port patch out
+  if git -C "$JUCE_DIR" apply --check -R "$JUCE_PATCH" 2>/dev/null; then
+    echo "==> Removing the obsolete JUCE control-port patch"
+    git -C "$JUCE_DIR" apply -R "$JUCE_PATCH"
   fi
-  python3 "$REPO_DIR/resources/lv2-knobs/gen-knobs.py" \
-    --header "$JUCE_DIR/modules/juce_audio_plugin_client/surge_lv2_controls.h"
+  rm -f "$JUCE_DIR/modules/juce_audio_plugin_client/surge_lv2_controls.h"
 
   echo "==> Configuring (LV2 on, standalone and VST3 off)"
   cmake -S "$REPO_DIR" -B "$BUILD_DIR" \
