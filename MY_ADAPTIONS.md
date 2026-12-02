@@ -27,6 +27,7 @@ updates its rows. The old 48-control-port JUCE patch (`resources/patches/juce-lv
 cd ~/git/surge
 JOBS=4 ./build-lv2-pi.sh --deploy            # update, build, install here, copy to the pi-Stomp
 JOBS=4 ./build-lv2-pi.sh --deploy --x11      # also (re)install the VNC "GUI" helper on the pi-Stomp
+JOBS=4 ./build-lv2-pi.sh --no-tune          # generic build (default is tuned for the Pi 5: -mcpu=cortex-a76, will not run on a Pi 4)
 ./build-lv2-pi.sh --deploy-only              # only copy the last build
 ```
 

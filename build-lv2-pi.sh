@@ -20,6 +20,8 @@
 #                                  off by default, the pi-Stomp edits Surge XT's patch properties directly (WITH_KNOBS=1)
 #   --patches / --no-patches       install the patches + wavetables or not (default: asks, and installs
 #                                  them when you don't answer within 20 seconds; INSTALL_PATCHES=1|0)
+#   --no-tune                      don't tune for the Raspberry Pi 5 CPU (-mcpu=cortex-a76); use this for a
+#                                  build that must also run on an older Pi (TUNE_PI5=0)
 #   --no-progress                  show the raw compiler output instead of the progress bar
 #   --panel-scale N                size of the MOD UI panel, 1.0 = 1100x640 px (default 1.0)
 #                                  (also settable as PANEL_SCALE=N)
@@ -56,6 +58,7 @@ DO_BUILD=1
 DO_DEB=0
 WITH_FX="${WITH_FX:-0}"
 WITH_X11="${WITH_X11:-0}"
+TUNE_PI5="${TUNE_PI5:-1}"       # Cortex-A76 code generation (Pi 5 only, will not run on a Pi 4)
 WITH_KNOBS="${WITH_KNOBS:-0}"   # MIDI-CC Knobs plugin; obsolete, the pi-Stomp edits Surge XT directly
 PANEL_SCALE="${PANEL_SCALE:-1.0}"
 PROGRESS=1
@@ -80,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --x11)       WITH_X11=1 ;;
     --knobs)     WITH_KNOBS=1 ;;
     --no-knobs)  WITH_KNOBS=0 ;;
+    --no-tune)   TUNE_PI5=0 ;;
     --no-progress) PROGRESS=0 ;;
     --panel-scale)
       [[ $# -gt 0 ]] || { echo "--panel-scale needs a number"; exit 1; }
@@ -392,9 +396,21 @@ if [[ $DO_BUILD -eq 1 ]]; then
   fi
   rm -f "$JUCE_DIR/modules/juce_audio_plugin_client/surge_lv2_controls.h"
 
+  CPU_FLAGS=""
+  if [[ "$TUNE_PI5" == "1" && "$(uname -m)" == "aarch64" ]]; then
+    if echo 'int main(){}' | ${CXX:-c++} -mcpu=cortex-a76 -x c++ -c - -o /dev/null 2>/dev/null; then
+      CPU_FLAGS="-mcpu=cortex-a76"
+      echo "==> Tuning for the Raspberry Pi 5 CPU ($CPU_FLAGS); use --no-tune for a generic build"
+    else
+      echo "==> The compiler does not accept -mcpu=cortex-a76, building generic"
+    fi
+  fi
+
   echo "==> Configuring (LV2 on, standalone and VST3 off)"
   cmake -S "$REPO_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="$CPU_FLAGS" \
+    -DCMAKE_CXX_FLAGS="$CPU_FLAGS" \
     -DSURGE_BUILD_LV2=TRUE \
     -DSURGE_SKIP_VST3=TRUE \
     -DSURGE_SKIP_STANDALONE=TRUE
