@@ -20,6 +20,9 @@
 #                                  off by default, the pi-Stomp edits Surge XT's patch properties directly (WITH_KNOBS=1)
 #   --patches / --no-patches       install the patches + wavetables or not (default: asks, and installs
 #                                  them when you don't answer within 20 seconds; INSTALL_PATCHES=1|0)
+#   --generic                      build for plain armv8-a instead of tuning for the Pi 5's
+#                                  Cortex-A76 (use it when the binaries must also run on a Pi 4)
+#                                  (also settable as TUNE=generic; TUNE=<name> picks another -mcpu)
 #   --no-progress                  show the raw compiler output instead of the progress bar
 #   --panel-scale N                size of the MOD UI panel, 1.0 = 1100x640 px (default 1.0)
 #                                  (also settable as PANEL_SCALE=N)
@@ -60,6 +63,8 @@ WITH_KNOBS="${WITH_KNOBS:-0}"   # MIDI-CC Knobs plugin; obsolete, the pi-Stomp e
 PANEL_SCALE="${PANEL_SCALE:-1.0}"
 PROGRESS=1
 INSTALL_PATCHES="${INSTALL_PATCHES:-ask}"
+TUNE="${TUNE:-cortex-a76}"   # generic = no tuning; anything else is passed to -mcpu
+TUNE_FLAGS=""
 while [[ $# -gt 0 ]]; do
   arg="$1"; shift
   case "$arg" in
@@ -80,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --x11)       WITH_X11=1 ;;
     --knobs)     WITH_KNOBS=1 ;;
     --no-knobs)  WITH_KNOBS=0 ;;
+    --generic)   TUNE=generic ;;
     --no-progress) PROGRESS=0 ;;
     --panel-scale)
       [[ $# -gt 0 ]] || { echo "--panel-scale needs a number"; exit 1; }
@@ -152,6 +158,28 @@ if [[ $DO_CLEAN -eq 1 ]]; then
   echo "==> Removing $BUILD_DIR"
   rm -rf "$BUILD_DIR"
 fi
+
+# The Pi 5 is a Cortex-A76: armv8.2-a with fp16 and dotprod, while Debian's aarch64 default is
+# plain armv8-a with A53 scheduling. Surge's DSP is SSE intrinsics mapped onto NEON by simde, so
+# this buys scheduling and the newer instructions, not vectorisation that wasn't there before.
+# -Wno-psabi silences GCC's vector-argument notes, which upstream's arm-native.cmake also does.
+resolve_tuning() {
+  if [[ "$TUNE" == "generic" ]]; then
+    echo "==> Tuning: generic armv8-a"
+    return
+  fi
+  if [[ "$(uname -m)" != "aarch64" ]]; then
+    echo "==> Tuning: skipped, this host is $(uname -m), not aarch64"
+    return
+  fi
+  local flags="-mcpu=$TUNE -Wno-psabi"
+  if ! echo 'int main(void){return 0;}' | ${CC:-cc} $flags -x c - -o /dev/null 2>/dev/null; then
+    echo "==> Tuning: compiler rejects -mcpu=$TUNE, building generic instead"
+    return
+  fi
+  TUNE_FLAGS="$flags"
+  echo "==> Tuning: -mcpu=$TUNE (needs a Cortex-A76 or newer to run; --generic turns it off)"
+}
 
 build_with_progress() {
   # Runs the build and shows a progress bar (needs the [ 42%] or [42/100] lines that make and
@@ -248,7 +276,8 @@ build_knobs() {
   echo "==> Building Surge XT Knobs"
   rm -rf "$bundle"
   python3 "$src/gen-knobs.py" "$bundle" >/dev/null
-  gcc -O2 -Wall -shared -fPIC -I"$sdk" -I"$bundle" "$src/surge_xt_knobs.c" -o "$bundle/surge_xt_knobs.so" -lm
+  # shellcheck disable=SC2086  # word splitting of the tuning flags is intended
+  gcc -O2 $TUNE_FLAGS -Wall -shared -fPIC -I"$sdk" -I"$bundle" "$src/surge_xt_knobs.c" -o "$bundle/surge_xt_knobs.so" -lm
   rm -f "$bundle/knobs.h"
 }
 
@@ -273,6 +302,14 @@ make_deb() {
   stage="$(mktemp -d)"
   out="$REPO_DIR/dist/${pkg}_${ver}_${arch}.deb"
 
+  # Read the tuning out of the build itself, so --deb-only describes what is really in there
+  local deb_tuning_note="" deb_cpu
+  deb_cpu="$(sed -n 's/^CMAKE_CXX_FLAGS:STRING=.*-mcpu=\([^ ]*\).*/\1/p' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null)"
+  if [[ -n "$deb_cpu" ]]; then
+    deb_tuning_note="
+ Built with -mcpu=$deb_cpu, so it needs that CPU or newer (Cortex-A76 = Raspberry Pi 5)."
+  fi
+
   echo "==> Building $out"
   mkdir -p "$stage/DEBIAN" "$stage$deb_lv2" "$stage/usr/share/surge-xt" "$REPO_DIR/dist"
   for bundle in "${BUNDLES[@]}"; do
@@ -291,7 +328,7 @@ Depends: libasound2t64 | libasound2, libfreetype6, libx11-6, libxrandr2, libxine
 Conflicts: surge-xt-lv2
 Description: Surge XT LV2 plugins with a MOD UI panel (My_adaptions fork)
  Surge XT synthesizer and Surge XT Effects as LV2 plugins, with a custom
- MOD UI panel for playing from a keyboard on a pi-Stomp.
+ MOD UI panel for playing from a keyboard on a pi-Stomp.$deb_tuning_note
 CONTROL
 
   cat > "$stage/DEBIAN/postinst" <<'POSTINST'
@@ -346,6 +383,8 @@ deploy_pistomp() {
 }
 
 if [[ $DO_BUILD -eq 1 ]]; then
+  resolve_tuning
+
   remove_swap() {
     if [[ $SWAP_ACTIVE -eq 1 ]]; then
       echo "==> Removing temporary swap file $SWAP_FILE"
@@ -393,11 +432,15 @@ if [[ $DO_BUILD -eq 1 ]]; then
   rm -f "$JUCE_DIR/modules/juce_audio_plugin_client/surge_lv2_controls.h"
 
   echo "==> Configuring (LV2 on, standalone and VST3 off)"
+  # Changing the flags between runs makes CMake reconfigure, which rebuilds everything
+  tune_args=()
+  [[ -z "$TUNE_FLAGS" ]] || tune_args=(-DCMAKE_C_FLAGS="$TUNE_FLAGS" -DCMAKE_CXX_FLAGS="$TUNE_FLAGS")
   cmake -S "$REPO_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DSURGE_BUILD_LV2=TRUE \
     -DSURGE_SKIP_VST3=TRUE \
-    -DSURGE_SKIP_STANDALONE=TRUE
+    -DSURGE_SKIP_STANDALONE=TRUE \
+    "${tune_args[@]}"
 
   echo "==> Building ${BUNDLES[*]} with $JOBS jobs (this takes a while on a Pi)"
   build_with_progress

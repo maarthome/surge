@@ -36,6 +36,23 @@ After a deploy mod-host and mod-ui restart. Check on the pi-Stomp:
 ls ~/.lv2/"Surge XT.lv2"/surge-patches.json          # the patch list the display menu reads
 ```
 
+### CPU tuning
+
+The build targets the Pi 5's Cortex-A76 (`-mcpu=cortex-a76`), not Debian's plain `armv8-a`
+default. Surge's DSP is SSE intrinsics mapped onto NEON by simde, so this buys A76 scheduling
+and the armv8.2 instructions, not vectorisation that was missing before. Expect single-digit
+percent, and measure by voice count rather than by the flag.
+
+The binaries then need a Cortex-A76 or newer, so a Pi 4 needs the generic build:
+
+```
+./build-lv2-pi.sh --generic                  # plain armv8-a
+TUNE=cortex-a72 ./build-lv2-pi.sh            # or tune for another core
+```
+
+Changing the tuning reconfigures CMake, which rebuilds everything. `--deb` records the setting
+it finds in the build's `CMakeCache.txt` in the package description.
+
 ### Change the order, names or set of parameters on the display
 
 Edit `_KNOBS` in `plugins/surge_xt/__init__.py` in the pi-Stomp repo (storage id, label, default; the id is the
