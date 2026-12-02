@@ -27,6 +27,7 @@ updates its rows. The old 48-control-port JUCE patch (`resources/patches/juce-lv
 cd ~/git/surge
 JOBS=4 ./build-lv2-pi.sh --deploy            # update, build, install here, copy to the pi-Stomp
 JOBS=4 ./build-lv2-pi.sh --deploy --x11      # also (re)install the VNC "GUI" helper on the pi-Stomp
+JOBS=4 ./build-lv2-pi.sh --no-tune          # generic build (default is tuned for the Pi 5: -mcpu=cortex-a76, will not run on a Pi 4)
 ./build-lv2-pi.sh --deploy-only              # only copy the last build
 ```
 
@@ -38,20 +39,19 @@ ls ~/.lv2/"Surge XT.lv2"/surge-patches.json          # the patch list the displa
 
 ### CPU tuning
 
-The build targets the Pi 5's Cortex-A76 (`-mcpu=cortex-a76`), not Debian's plain `armv8-a`
-default. Surge's DSP is SSE intrinsics mapped onto NEON by simde, so this buys A76 scheduling
-and the armv8.2 instructions, not vectorisation that was missing before. Expect single-digit
-percent, and measure by voice count rather than by the flag.
-
-The binaries then need a Cortex-A76 or newer, so a Pi 4 needs the generic build:
+The default build targets the Pi 5's Cortex-A76 instead of Debian's plain `armv8-a`. Surge's DSP
+is SSE intrinsics mapped onto NEON by simde, so this buys A76 scheduling and the armv8.2
+instructions, not vectorisation that was missing before: expect single-digit percent, and judge it
+by voice count before buffer drops rather than by the flag. The script skips the flag on a
+non-aarch64 host and when the compiler rejects it.
 
 ```
-./build-lv2-pi.sh --generic                  # plain armv8-a
-TUNE=cortex-a72 ./build-lv2-pi.sh            # or tune for another core
+./build-lv2-pi.sh --no-tune                  # generic armv8-a, runs on a Pi 4 too
+TUNE_CPU=cortex-a72 ./build-lv2-pi.sh        # tune for a Pi 4 instead
 ```
 
-Changing the tuning reconfigures CMake, which rebuilds everything. `--deb` records the setting
-it finds in the build's `CMakeCache.txt` in the package description.
+Changing the tuning reconfigures CMake, which rebuilds everything. `--deb` reads the setting out
+of the build's `CMakeCache.txt` and records it in the package description.
 
 ### Change the order, names or set of parameters on the display
 

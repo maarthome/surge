@@ -20,9 +20,9 @@
 #                                  off by default, the pi-Stomp edits Surge XT's patch properties directly (WITH_KNOBS=1)
 #   --patches / --no-patches       install the patches + wavetables or not (default: asks, and installs
 #                                  them when you don't answer within 20 seconds; INSTALL_PATCHES=1|0)
-#   --generic                      build for plain armv8-a instead of tuning for the Pi 5's
-#                                  Cortex-A76 (use it when the binaries must also run on a Pi 4)
-#                                  (also settable as TUNE=generic; TUNE=<name> picks another -mcpu)
+#   --no-tune                      don't tune for the Raspberry Pi 5 CPU (-mcpu=cortex-a76); use this for a
+#                                  build that must also run on an older Pi (TUNE_PI5=0), or
+#                                  TUNE_CPU=cortex-a72 to tune for that core instead
 #   --no-progress                  show the raw compiler output instead of the progress bar
 #   --panel-scale N                size of the MOD UI panel, 1.0 = 1100x640 px (default 1.0)
 #                                  (also settable as PANEL_SCALE=N)
@@ -59,12 +59,12 @@ DO_BUILD=1
 DO_DEB=0
 WITH_FX="${WITH_FX:-0}"
 WITH_X11="${WITH_X11:-0}"
+TUNE_PI5="${TUNE_PI5:-1}"       # Cortex-A76 code generation (Pi 5 only, will not run on a Pi 4)
+TUNE_CPU="${TUNE_CPU:-cortex-a76}"   # the -mcpu name; cortex-a72 for a Pi 4
 WITH_KNOBS="${WITH_KNOBS:-0}"   # MIDI-CC Knobs plugin; obsolete, the pi-Stomp edits Surge XT directly
 PANEL_SCALE="${PANEL_SCALE:-1.0}"
 PROGRESS=1
 INSTALL_PATCHES="${INSTALL_PATCHES:-ask}"
-TUNE="${TUNE:-cortex-a76}"   # generic = no tuning; anything else is passed to -mcpu
-TUNE_FLAGS=""
 while [[ $# -gt 0 ]]; do
   arg="$1"; shift
   case "$arg" in
@@ -85,7 +85,7 @@ while [[ $# -gt 0 ]]; do
     --x11)       WITH_X11=1 ;;
     --knobs)     WITH_KNOBS=1 ;;
     --no-knobs)  WITH_KNOBS=0 ;;
-    --generic)   TUNE=generic ;;
+    --no-tune)   TUNE_PI5=0 ;;
     --no-progress) PROGRESS=0 ;;
     --panel-scale)
       [[ $# -gt 0 ]] || { echo "--panel-scale needs a number"; exit 1; }
@@ -158,28 +158,6 @@ if [[ $DO_CLEAN -eq 1 ]]; then
   echo "==> Removing $BUILD_DIR"
   rm -rf "$BUILD_DIR"
 fi
-
-# The Pi 5 is a Cortex-A76: armv8.2-a with fp16 and dotprod, while Debian's aarch64 default is
-# plain armv8-a with A53 scheduling. Surge's DSP is SSE intrinsics mapped onto NEON by simde, so
-# this buys scheduling and the newer instructions, not vectorisation that wasn't there before.
-# -Wno-psabi silences GCC's vector-argument notes, which upstream's arm-native.cmake also does.
-resolve_tuning() {
-  if [[ "$TUNE" == "generic" ]]; then
-    echo "==> Tuning: generic armv8-a"
-    return
-  fi
-  if [[ "$(uname -m)" != "aarch64" ]]; then
-    echo "==> Tuning: skipped, this host is $(uname -m), not aarch64"
-    return
-  fi
-  local flags="-mcpu=$TUNE -Wno-psabi"
-  if ! echo 'int main(void){return 0;}' | ${CC:-cc} $flags -x c - -o /dev/null 2>/dev/null; then
-    echo "==> Tuning: compiler rejects -mcpu=$TUNE, building generic instead"
-    return
-  fi
-  TUNE_FLAGS="$flags"
-  echo "==> Tuning: -mcpu=$TUNE (needs a Cortex-A76 or newer to run; --generic turns it off)"
-}
 
 build_with_progress() {
   # Runs the build and shows a progress bar (needs the [ 42%] or [42/100] lines that make and
@@ -276,8 +254,8 @@ build_knobs() {
   echo "==> Building Surge XT Knobs"
   rm -rf "$bundle"
   python3 "$src/gen-knobs.py" "$bundle" >/dev/null
-  # shellcheck disable=SC2086  # word splitting of the tuning flags is intended
-  gcc -O2 $TUNE_FLAGS -Wall -shared -fPIC -I"$sdk" -I"$bundle" "$src/surge_xt_knobs.c" -o "$bundle/surge_xt_knobs.so" -lm
+  # shellcheck disable=SC2086  # splitting CPU_FLAGS into separate words is intended
+  gcc -O2 ${CPU_FLAGS:-} -Wall -shared -fPIC -I"$sdk" -I"$bundle" "$src/surge_xt_knobs.c" -o "$bundle/surge_xt_knobs.so" -lm
   rm -f "$bundle/knobs.h"
 }
 
@@ -302,12 +280,11 @@ make_deb() {
   stage="$(mktemp -d)"
   out="$REPO_DIR/dist/${pkg}_${ver}_${arch}.deb"
 
-  # Read the tuning out of the build itself, so --deb-only describes what is really in there
   local deb_tuning_note="" deb_cpu
   deb_cpu="$(sed -n 's/^CMAKE_CXX_FLAGS:STRING=.*-mcpu=\([^ ]*\).*/\1/p' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null)"
   if [[ -n "$deb_cpu" ]]; then
     deb_tuning_note="
- Built with -mcpu=$deb_cpu, so it needs that CPU or newer (Cortex-A76 = Raspberry Pi 5)."
+ Built with -mcpu=$deb_cpu, so it needs that core or newer (cortex-a76 = Raspberry Pi 5)."
   fi
 
   echo "==> Building $out"
@@ -383,8 +360,6 @@ deploy_pistomp() {
 }
 
 if [[ $DO_BUILD -eq 1 ]]; then
-  resolve_tuning
-
   remove_swap() {
     if [[ $SWAP_ACTIVE -eq 1 ]]; then
       echo "==> Removing temporary swap file $SWAP_FILE"
@@ -431,16 +406,26 @@ if [[ $DO_BUILD -eq 1 ]]; then
   fi
   rm -f "$JUCE_DIR/modules/juce_audio_plugin_client/surge_lv2_controls.h"
 
+  # -Wno-psabi silences GCC's vector-argument notes, as upstream's cmake/arm-native.cmake does.
+  # Changing these flags between runs makes CMake reconfigure, which rebuilds everything.
+  CPU_FLAGS=""
+  if [[ "$TUNE_PI5" == "1" && "$(uname -m)" == "aarch64" ]]; then
+    if echo 'int main(){}' | ${CXX:-c++} "-mcpu=$TUNE_CPU" -Wno-psabi -x c++ -c - -o /dev/null 2>/dev/null; then
+      CPU_FLAGS="-mcpu=$TUNE_CPU -Wno-psabi"
+      echo "==> Tuning for -mcpu=$TUNE_CPU (needs that core or newer to run); --no-tune builds generic"
+    else
+      echo "==> The compiler does not accept -mcpu=$TUNE_CPU, building generic"
+    fi
+  fi
+
   echo "==> Configuring (LV2 on, standalone and VST3 off)"
-  # Changing the flags between runs makes CMake reconfigure, which rebuilds everything
-  tune_args=()
-  [[ -z "$TUNE_FLAGS" ]] || tune_args=(-DCMAKE_C_FLAGS="$TUNE_FLAGS" -DCMAKE_CXX_FLAGS="$TUNE_FLAGS")
   cmake -S "$REPO_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="$CPU_FLAGS" \
+    -DCMAKE_CXX_FLAGS="$CPU_FLAGS" \
     -DSURGE_BUILD_LV2=TRUE \
     -DSURGE_SKIP_VST3=TRUE \
-    -DSURGE_SKIP_STANDALONE=TRUE \
-    "${tune_args[@]}"
+    -DSURGE_SKIP_STANDALONE=TRUE
 
   echo "==> Building ${BUNDLES[*]} with $JOBS jobs (this takes a while on a Pi)"
   build_with_progress
