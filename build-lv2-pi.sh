@@ -32,7 +32,7 @@
 #                                  (also settable as LV2_DIR=DIR)
 #   PISTOMP=pistomp@pistomp.local  pi-Stomp ssh target (this is the default)
 #   ZYNTHIAN=root@zynthian.local   Zynthian ssh target (this is the default)
-#   ZYN_LV2_DIR=/zynthian/zynthian-plugins/lv2   where the bundles go on the Zynthian
+#   ZYN_LV2_DIR=/usr/local/lib/lv2 where the bundles go on the Zynthian
 #   ZYN_DATA_DIR=/usr/local/share/surge-xt       where the factory patches go on the Zynthian
 #   JOBS=2 ./build-lv2-pi.sh       change parallel jobs (default: all cores)
 #   SWAP_GB=8 ./build-lv2-pi.sh    change temporary swap size (default 6)
@@ -55,7 +55,7 @@ SWAP_ACTIVE=0
 PISTOMP="${PISTOMP:-pistomp@pistomp.local}"
 ZYNTHIAN="${ZYNTHIAN:-root@zynthian.local}"
 # Not /usr/lib/lv2: a bundle there shows up twice in Zynthian and it warns about duplicates
-ZYN_LV2_DIR="${ZYN_LV2_DIR:-/zynthian/zynthian-plugins/lv2}"
+ZYN_LV2_DIR="${ZYN_LV2_DIR:-/usr/local/lib/lv2}"
 ZYN_DATA_DIR="${ZYN_DATA_DIR:-/usr/local/share/surge-xt}"
 
 DO_UPDATE=1

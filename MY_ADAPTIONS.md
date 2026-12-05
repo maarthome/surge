@@ -33,8 +33,8 @@ JOBS=4 ./build-lv2-pi.sh --deploy --zynthian # also copy to the Zynthian (root@z
 ./build-lv2-pi.sh --zynthian-only            # only copy the last build to the Zynthian
 ```
 
-The Zynthian copy puts the bundles in `/zynthian/zynthian-plugins/lv2` (not `/usr/lib/lv2`, which
-makes Zynthian report duplicate plugins) and the factory patches in `/usr/local/share/surge-xt`.
+The Zynthian copy puts the bundles in `/usr/local/lib/lv2` (not `/usr/lib/lv2`, which makes
+Zynthian report duplicate plugins) and the factory patches in `/usr/local/share/surge-xt`.
 Zynthian only offers plugins that are in its engines database, so the first copy runs
 `regenerate_engines_db.sh` and enables Surge there; later copies just touch `lv2.stamp`, which is
 how zynthian-ui reloads its LV2 data.
