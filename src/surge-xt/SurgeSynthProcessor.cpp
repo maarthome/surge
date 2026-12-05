@@ -28,7 +28,9 @@
 #include "globals.h"
 #include "UserDefaults.h"
 #include "UnitConversions.h"
+#include <algorithm>
 #include <any>
+#include <tuple>
 #include <vector>
 
 #if LINUX
@@ -219,6 +221,7 @@ void SurgeSynthProcessor::buildModPatchList()
     // resources/modgui/surge-xt/gen-patchlist.py builds the names the panel shows with exactly
     // this rule, so keep the two in sync.
     modPatchList.clear();
+    modPatchNames.clear();
 
     auto lowered = [](std::string s) {
         for (auto &ch : s)
@@ -227,23 +230,33 @@ void SurgeSynthProcessor::buildModPatchList()
         return s;
     };
 
-    for (const char *group : {"patches_factory", "patches_3rdparty"})
+    using Group = std::pair<const char *, const char *>;
+    for (const auto &group : {Group{"patches_factory", ""}, Group{"patches_3rdparty", "3rd party / "}})
     {
-        auto root = (surge->storage.datapath / group).generic_string();
+        auto root = (surge->storage.datapath / group.first).generic_string();
         if (!root.empty() && root.back() != '/')
             root += '/';
 
-        std::vector<std::pair<std::string, int>> keyed;
+        std::vector<std::tuple<std::string, int, std::string>> keyed;
         for (size_t i = 0; i < surge->storage.patch_list.size(); ++i)
         {
             auto full = surge->storage.patch_list[i].path.generic_string();
-            if (full.compare(0, root.size(), root) == 0)
-                keyed.emplace_back(lowered(full.substr(root.size())), (int)i);
+            if (full.compare(0, root.size(), root) != 0)
+                continue;
+
+            auto rel = full.substr(root.size());
+            auto slash = rel.rfind('/');
+            auto cat = slash == std::string::npos ? std::string("Root") : rel.substr(0, slash);
+            keyed.emplace_back(lowered(rel), (int)i,
+                               group.second + cat + "/" + surge->storage.patch_list[i].name);
         }
 
         std::sort(keyed.begin(), keyed.end());
         for (auto &k : keyed)
-            modPatchList.push_back(k.second);
+        {
+            modPatchList.push_back(std::get<1>(k));
+            modPatchNames.push_back(std::get<2>(k));
+        }
     }
 }
 
@@ -299,14 +312,37 @@ double SurgeSynthProcessor::getTailLengthSeconds() const { return 2.0; }
 
 int SurgeSynthProcessor::getNumPrograms()
 {
+    // An LV2 host builds its preset list from the programs, so the patch list is the program
+    // list: that is how zynthian browses the patches. Other formats keep the MIDI program slots.
+    if (wrapperType == wrapperType_LV2)
+        return std::max(1, (int)modPatchList.size());
+
     // Every other format delivers program change as plain MIDI, but VST3... -_-
     return wrapperType == wrapperType_VST3 ? numMidiPrograms + 1 : 1;
 }
 
-int SurgeSynthProcessor::getCurrentProgram() { return midiProgram; }
+int SurgeSynthProcessor::getCurrentProgram()
+{
+    if (wrapperType == wrapperType_LV2)
+    {
+        for (size_t i = 0; i < modPatchList.size(); ++i)
+            if (modPatchList[i] == surge->patchid)
+                return (int)i;
+
+        return 0;
+    }
+
+    return midiProgram;
+}
 
 void SurgeSynthProcessor::setCurrentProgram(int index)
 {
+    if (wrapperType == wrapperType_LV2)
+    {
+        selectModPatch(index);
+        return;
+    }
+
     auto until = suppressProgramChangeUntil.load();
 
     if (until != 0)
@@ -343,6 +379,14 @@ void SurgeSynthProcessor::setCurrentProgram(int index)
 
 const juce::String SurgeSynthProcessor::getProgramName(int index)
 {
+    if (wrapperType == wrapperType_LV2)
+    {
+        if (index < 0 || index >= (int)modPatchNames.size())
+            return "";
+
+        return modPatchNames[index];
+    }
+
     if (index < 0 || index > initPatchSlot)
     {
         return "";

@@ -237,6 +237,14 @@ build_with_progress() {
   echo "    full build output: $log"
 }
 
+# JUCE writes one preset per program into manifest.ttl; move them to their own file so only the
+# hosts we point at it read thousands of presets (deploy_zynthian adds the rdfs:seeAlso line).
+split_presets() {
+  local bundle="$1"
+  [[ -d "$bundle" ]] || return 0
+  python3 "$REPO_DIR/resources/lv2-presets/split-presets.py" "$bundle"
+}
+
 install_modgui() {
   # Adds the MOD UI panel (resources/modgui/surge-xt) to the built "Surge XT.lv2" bundle
   local bundle="$1"
@@ -278,6 +286,7 @@ make_deb() {
   command -v dpkg-deb >/dev/null || { echo "dpkg-deb not found"; exit 1; }
   [[ -d "$products/Surge XT.lv2" ]] || { echo "No build found in $products (build first)"; exit 1; }
   install_modgui "$products/Surge XT.lv2"
+  split_presets "$products/Surge XT.lv2"
 
   local arch ver pkg stage out deb_lv2
   deb_lv2="/usr/lib/lv2"
@@ -374,6 +383,23 @@ deploy_zynthian() {
   fi
   local uris="https://surge-synthesizer.github.io/lv2/surge-xt"
   [[ "$WITH_FX" == "1" ]] && uris="$uris https://surge-synthesizer.github.io/lv2/surge-xt-fx"
+  # lilv only reads presets the manifest points at, and the rsync above just replaced the
+  # manifest with the build's own. Add the line back, for the Zynthian alone: the pi-Stomp's
+  # mod-ui would otherwise list every patch as a preset.
+  echo "==> Pointing the manifest at factory_presets.ttl"
+  ssh "$ZYNTHIAN" "bash -s" <<ZYNPRESETS
+set -e
+cd "$ZYN_LV2_DIR/Surge XT.lv2"
+if [ ! -f factory_presets.ttl ]; then
+  echo "    no factory_presets.ttl in the bundle, skipping"
+elif grep -q 'rdfs:seeAlso <factory_presets.ttl>' manifest.ttl; then
+  echo "    already pointed at it"
+else
+  sed -i 's#rdfs:seeAlso <dsp.ttl>#rdfs:seeAlso <factory_presets.ttl> ;\n\trdfs:seeAlso <dsp.ttl>#' manifest.ttl
+  grep -q 'rdfs:seeAlso <factory_presets.ttl>' manifest.ttl && echo "    added" || echo "    WARNING: could not add the line"
+fi
+ZYNPRESETS
+
   echo "==> Registering with Zynthian's engines database"
   ssh "$ZYNTHIAN" "ZYN_URIS='$uris' bash -s" <<'ZYNEOF'
 set -e
@@ -419,6 +445,23 @@ fi
 touch "$ZYNTHIAN_CONFIG_DIR/lv2.stamp"
 rm -f /tmp/surge_zyn_engines.py
 ZYNEOF
+  echo "==> Refreshing Zynthian's preset cache"
+  ssh "$ZYNTHIAN" "ZYN_URI='https://surge-synthesizer.github.io/lv2/surge-xt' bash -s" <<'ZYNCACHE'
+set -e
+source /zynthian/config/zynthian_envars.sh >/dev/null 2>&1
+cd /tmp
+python3 - "$ZYN_URI" <<'PY'
+import importlib.util, logging, os, sys
+logging.disable(logging.INFO)
+spec = importlib.util.spec_from_file_location(
+    "zl", f"{os.environ['ZYNTHIAN_UI_DIR']}/zyngine/zynthian_lv2.py")
+zl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(zl)
+info = zl.generate_plugin_presets_cache(sys.argv[1])
+banks = [b for b, v in (info or {}).items() if v.get("presets")]
+print(f"    {sum(len(v['presets']) for v in (info or {}).values())} presets in {len(banks)} banks")
+PY
+ZYNCACHE
   echo "    done; a running instance keeps the old code, use Reload in the processor options"
 }
 
@@ -527,6 +570,7 @@ if [[ $DO_BUILD -eq 1 ]]; then
   PRODUCTS="$BUILD_DIR/surge_xt_products"
   [[ "$WITH_KNOBS" != "1" ]] || build_knobs "$PRODUCTS/Surge XT Knobs.lv2"
   install_modgui "$PRODUCTS/Surge XT.lv2"
+  split_presets "$PRODUCTS/Surge XT.lv2"
   echo "==> Installing LV2 bundles to $LV2_DIR"
   SUDO=""
   if [[ -d "$LV2_DIR" ]]; then

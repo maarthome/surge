@@ -612,6 +612,8 @@ class SurgeSynthProcessor : public juce::AudioProcessor,
     void syncLoop();
     juce::AudioProcessorParameter *modMacroBipolar{nullptr};
     std::vector<int> modPatchList;
+    // "Category/Name" per entry of modPatchList, in the same order; LV2 program names
+    std::vector<std::string> modPatchNames;
     void buildModPatchList();
     void selectModPatch(int idx);
 

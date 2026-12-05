@@ -50,6 +50,26 @@ After a deploy mod-host and mod-ui restart. Check on the pi-Stomp:
 ls ~/.lv2/"Surge XT.lv2"/surge-patches.json          # the patch list the display menu reads
 ```
 
+### Patches as LV2 presets (zynthian)
+
+An LV2 host builds its preset list from the plugin's programs. Upstream exposes one program for
+LV2 (`getNumPrograms()` returns 1 for everything but VST3) and names them `"Program N"`, so a host
+sees a single useless preset. This fork exposes `modPatchList` as the program list when
+`wrapperType == wrapperType_LV2`, naming each one `"Category/Name"` exactly as
+`gen-patchlist.py` does, so the patch list, the `surgext-mod-patch` property and the pedal's
+browser all stay in one order. VST3 and standalone keep upstream's MIDI program slots.
+
+JUCE then writes every patch into `manifest.ttl` as a preset.
+`resources/lv2-presets/split-presets.py` moves them to `factory_presets.ttl` and adds a
+`pset:Bank` per top-level category, with 3rd party banks prefixed `3P ` so they sort apart. The
+manifest keeps only one `rdfs:seeAlso` line pointing at that file, and `--zynthian` adds it there
+and nowhere else: without it lilv ignores the presets, and with it on the pi-Stomp mod-ui would
+list every patch as a preset.
+
+`--zynthian` also refreshes zynthian's own preset cache
+(`/zynthian/config/jalv/presets_Surge_XT.json`), which it builds from the TTLs rather than reading
+them live.
+
 ### CPU tuning
 
 The default build targets the Pi 5's Cortex-A76 instead of Debian's plain `armv8-a`. Surge's DSP
