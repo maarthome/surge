@@ -8,6 +8,7 @@
 #   ./build-lv2-pi.sh --deps       also apt-install build dependencies
 #   ./build-lv2-pi.sh --no-swap    don't create the temporary swap file
 #   ./build-lv2-pi.sh --deploy     also copy the plugins to the pi-Stomp
+#   ./build-lv2-pi.sh --zynthian   also copy the plugins to the Zynthian (can be combined with --deploy)
 #   ./build-lv2-pi.sh --deploy-only  only copy (no update/build)
 #   ./build-lv2-pi.sh --deb        also make a .deb package in ./dist
 #   ./build-lv2-pi.sh --deb-only   only make the .deb from the existing build
@@ -30,6 +31,9 @@
 #                                  only the plugins; patches/wavetables keep their own folder
 #                                  (also settable as LV2_DIR=DIR)
 #   PISTOMP=pistomp@pistomp.local  pi-Stomp ssh target (this is the default)
+#   ZYNTHIAN=root@zynthian.local   Zynthian ssh target (this is the default)
+#   ZYN_LV2_DIR=/zynthian/zynthian-plugins/lv2   where the bundles go on the Zynthian
+#   ZYN_DATA_DIR=/usr/local/share/surge-xt       where the factory patches go on the Zynthian
 #   JOBS=2 ./build-lv2-pi.sh       change parallel jobs (default: all cores)
 #   SWAP_GB=8 ./build-lv2-pi.sh    change temporary swap size (default 6)
 #
@@ -49,12 +53,17 @@ SWAP_GB="${SWAP_GB:-6}"
 SWAP_FILE="/var/swap-surge-build"
 SWAP_ACTIVE=0
 PISTOMP="${PISTOMP:-pistomp@pistomp.local}"
+ZYNTHIAN="${ZYNTHIAN:-root@zynthian.local}"
+# Not /usr/lib/lv2: a bundle there shows up twice in Zynthian and it warns about duplicates
+ZYN_LV2_DIR="${ZYN_LV2_DIR:-/zynthian/zynthian-plugins/lv2}"
+ZYN_DATA_DIR="${ZYN_DATA_DIR:-/usr/local/share/surge-xt}"
 
 DO_UPDATE=1
 DO_CLEAN=0
 DO_DEPS=0
 DO_SWAP=1
 DO_DEPLOY=0
+DO_ZYNTHIAN=0
 DO_BUILD=1
 DO_DEB=0
 WITH_FX="${WITH_FX:-0}"
@@ -73,6 +82,8 @@ while [[ $# -gt 0 ]]; do
     --deps)      DO_DEPS=1 ;;
     --no-swap)   DO_SWAP=0 ;;
     --deploy)    DO_DEPLOY=1 ;;
+    --zynthian)  DO_ZYNTHIAN=1 ;;
+    --zynthian-only) DO_ZYNTHIAN=1; DO_BUILD=0; DO_UPDATE=0; DO_SWAP=0 ;;
     --deb)       DO_DEB=1 ;;
     --deb-only)  DO_DEB=1; DO_BUILD=0; DO_UPDATE=0; DO_SWAP=0 ;;
     --deploy-only) DO_DEPLOY=1; DO_BUILD=0; DO_UPDATE=0; DO_SWAP=0 ;;
@@ -328,6 +339,89 @@ POSTINST
   echo "    Install with: sudo apt install \"$out\""
 }
 
+# Nothing here touches saved presets or snapshots: user LV2 presets live outside the bundle, the
+# factory data copy adds files without deleting, and an already-registered plugin keeps its engines
+# database entry (only lv2.stamp is touched, which is how zynthian-ui reloads its LV2 data).
+#
+# Zynthian keeps its own engines database; a bundle that is only copied in stays invisible until
+# regenerate_engines_db.sh has seen it, and it is added disabled, so the first install enables it
+# too. Later updates only need lv2.stamp touched. Same steps as zynthian-ui's own installer.
+deploy_zynthian() {
+  local products="$BUILD_DIR/surge_xt_products"
+  echo "==> Deploying to Zynthian ($ZYNTHIAN)"
+  echo "    LV2 folder on Zynthian: $ZYN_LV2_DIR"
+  echo "    leaving presets, snapshots and the engines database entry alone"
+  ssh "$ZYNTHIAN" "mkdir -p '$ZYN_LV2_DIR' '$ZYN_DATA_DIR'"
+  local copied=0
+  for bundle in "${BUNDLES[@]}"; do
+    if [[ -d "$products/$bundle" ]]; then
+      # No --delete: Zynthian's own files may sit in the bundle (a curated TTL from
+      # zynthian-data/lv2-custom, presets written into it), and those are not ours to remove
+      rsync -as "$products/$bundle/" "$ZYNTHIAN:$ZYN_LV2_DIR/$bundle/"
+      echo "    copied $bundle"
+      copied=1
+    else
+      echo "    WARNING: $products/$bundle not found (build first)"
+    fi
+  done
+  if [[ $copied -eq 0 ]]; then
+    echo "    nothing copied, skipping the engines database"
+    return
+  fi
+  if [[ "$INSTALL_PATCHES" == "1" ]]; then
+    echo "==> Copying factory data (patches, wavetables) to $ZYN_DATA_DIR"
+    rsync -as "$REPO_DIR/resources/data/" "$ZYNTHIAN:$ZYN_DATA_DIR/"
+  fi
+  local uris="https://surge-synthesizer.github.io/lv2/surge-xt"
+  [[ "$WITH_FX" == "1" ]] && uris="$uris https://surge-synthesizer.github.io/lv2/surge-xt-fx"
+  echo "==> Registering with Zynthian's engines database"
+  ssh "$ZYNTHIAN" "ZYN_URIS='$uris' bash -s" <<'ZYNEOF'
+set -e
+source /zynthian/config/zynthian_envars.sh >/dev/null 2>&1
+cd /tmp
+cat > /tmp/surge_zyn_engines.py <<'PY'
+import importlib.util, logging, os, sys
+logging.disable(logging.INFO)
+spec = importlib.util.spec_from_file_location(
+    "zl", f"{os.environ['ZYNTHIAN_UI_DIR']}/zyngine/zynthian_lv2.py")
+zl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(zl)
+cmd, uri = sys.argv[1], sys.argv[2]
+keys = [k for k, i in zl.engines.items() if i.get("URL") == uri]
+if cmd == "indb":
+    sys.exit(0 if keys else 1)
+if not keys:
+    print(f"    WARNING: <{uri}> is not in the engines database; check that it loads (lv2info)")
+    sys.exit(0)
+for key in keys:
+    info = zl.engines[key]
+    if info.get("ENABLED"):
+        print(f"    {key}: already enabled")
+        continue
+    info["ENABLED"] = True
+    info["EDIT"] = max(1, info.get("EDIT", 0))   # a user edit, so regenerations keep it on
+    zl.save_engines()
+    print(f"    {key}: enabled")
+PY
+known=1
+for uri in $ZYN_URIS; do
+  python3 /tmp/surge_zyn_engines.py indb "$uri" || known=0
+done
+if [ "$known" = "0" ]; then
+  echo "    first install: regenerate_engines_db.sh"
+  "$ZYNTHIAN_SYS_DIR/sbin/regenerate_engines_db.sh" 2>&1 | grep -v '^DEBUG\|^INFO' | tail -5
+  for uri in $ZYN_URIS; do
+    python3 /tmp/surge_zyn_engines.py enable "$uri"
+  done
+else
+  echo "    already in the engines database, update only"
+fi
+touch "$ZYNTHIAN_CONFIG_DIR/lv2.stamp"
+rm -f /tmp/surge_zyn_engines.py
+ZYNEOF
+  echo "    done; a running instance keeps the old code, use Reload in the processor options"
+}
+
 deploy_pistomp() {
   local products="$BUILD_DIR/surge_xt_products"
   echo "==> Deploying to pi-Stomp ($PISTOMP)"
@@ -465,6 +559,10 @@ fi
 
 if [[ $DO_DEPLOY -eq 1 ]]; then
   deploy_pistomp
+fi
+
+if [[ $DO_ZYNTHIAN -eq 1 ]]; then
+  deploy_zynthian
 fi
 
 echo "==> Done. Commit: $(git rev-parse --short HEAD)"

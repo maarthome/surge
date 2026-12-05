@@ -28,8 +28,21 @@ cd ~/git/surge
 JOBS=4 ./build-lv2-pi.sh --deploy            # update, build, install here, copy to the pi-Stomp
 JOBS=4 ./build-lv2-pi.sh --deploy --x11      # also (re)install the VNC "GUI" helper on the pi-Stomp
 JOBS=4 ./build-lv2-pi.sh --no-tune          # generic build (default is tuned for the Pi 5: -mcpu=cortex-a76, will not run on a Pi 4)
+JOBS=4 ./build-lv2-pi.sh --deploy --zynthian # also copy to the Zynthian (root@zynthian.local)
 ./build-lv2-pi.sh --deploy-only              # only copy the last build
+./build-lv2-pi.sh --zynthian-only            # only copy the last build to the Zynthian
 ```
+
+The Zynthian copy puts the bundles in `/zynthian/zynthian-plugins/lv2` (not `/usr/lib/lv2`, which
+makes Zynthian report duplicate plugins) and the factory patches in `/usr/local/share/surge-xt`.
+Zynthian only offers plugins that are in its engines database, so the first copy runs
+`regenerate_engines_db.sh` and enables Surge there; later copies just touch `lv2.stamp`, which is
+how zynthian-ui reloads its LV2 data.
+
+It leaves saved presets and snapshots alone: user LV2 presets live outside the plugin bundle, the
+factory-data copy never deletes, the bundle copy runs without `--delete` so a curated TTL from
+`zynthian-data/lv2-custom` survives, and a plugin already in the database keeps its entry. A
+running instance keeps the old code until you pick Reload in the processor options.
 
 After a deploy mod-host and mod-ui restart. Check on the pi-Stomp:
 
