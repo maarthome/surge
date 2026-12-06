@@ -445,23 +445,9 @@ fi
 touch "$ZYNTHIAN_CONFIG_DIR/lv2.stamp"
 rm -f /tmp/surge_zyn_engines.py
 ZYNEOF
-  echo "==> Refreshing Zynthian's preset cache"
-  ssh "$ZYNTHIAN" "ZYN_URI='https://surge-synthesizer.github.io/lv2/surge-xt' bash -s" <<'ZYNCACHE'
-set -e
-source /zynthian/config/zynthian_envars.sh >/dev/null 2>&1
-cd /tmp
-python3 - "$ZYN_URI" <<'PY'
-import importlib.util, logging, os, sys
-logging.disable(logging.INFO)
-spec = importlib.util.spec_from_file_location(
-    "zl", f"{os.environ['ZYNTHIAN_UI_DIR']}/zyngine/zynthian_lv2.py")
-zl = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(zl)
-info = zl.generate_plugin_presets_cache(sys.argv[1])
-banks = [b for b, v in (info or {}).items() if v.get("presets")]
-print(f"    {sum(len(v['presets']) for v in (info or {}).values())} presets in {len(banks)} banks")
-PY
-ZYNCACHE
+  # shellcheck disable=SC2086  # splitting $uris into one argument per URI is intended
+  ZYNTHIAN="$ZYNTHIAN" "$REPO_DIR/resources/lv2-presets/zynthian-rescan-presets.sh" $uris
+
   echo "    done; a running instance keeps the old code, use Reload in the processor options"
 }
 

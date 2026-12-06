@@ -68,7 +68,16 @@ list every patch as a preset.
 
 `--zynthian` also refreshes zynthian's own preset cache
 (`/zynthian/config/jalv/presets_Surge_XT.json`), which it builds from the TTLs rather than reading
-them live.
+them live, by calling `resources/lv2-presets/zynthian-rescan-presets.sh`. Run that on its own to
+rescan without redeploying:
+
+```
+./resources/lv2-presets/zynthian-rescan-presets.sh            # Surge XT
+./resources/lv2-presets/zynthian-rescan-presets.sh <uri> ...   # any installed plugin
+```
+
+It touches only the named plugin's cache; a scan can still only report presets the bundle's
+manifest declares or points at.
 
 ### CPU tuning
 
