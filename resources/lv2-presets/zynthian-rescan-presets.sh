@@ -9,19 +9,30 @@
 #
 #   ./zynthian-rescan-presets.sh                 # Surge XT
 #   ./zynthian-rescan-presets.sh <uri> [<uri>…]  # any installed plugin
-#   ZYNTHIAN=root@zynthian.local                 # ssh target (this is the default)
+#   ZYNTHIAN=root@zynthian.local                 # ssh target
+#
+# Run it on the Zynthian itself and it works there directly; anywhere else it
+# goes over ssh to $ZYNTHIAN, default root@zynthian.local.
 #
 # A plugin only reports presets its manifest.ttl declares or points at with
 # rdfs:seeAlso, so a scan cannot find presets the bundle does not declare.
 #------------------------------------------------------------------------------
 set -euo pipefail
 
-ZYNTHIAN="${ZYNTHIAN:-root@zynthian.local}"
+ZYNTHIAN="${ZYNTHIAN:-}"
+if [[ -z "$ZYNTHIAN" ]]; then
+  # On the device itself there is nothing to ssh to
+  if [[ -f /zynthian/config/zynthian_envars.sh ]]; then
+    ZYNTHIAN=local
+  else
+    ZYNTHIAN=root@zynthian.local
+  fi
+fi
+
 uris=("$@")
 [[ ${#uris[@]} -gt 0 ]] || uris=("https://surge-synthesizer.github.io/lv2/surge-xt")
 
-echo "==> Rescanning presets on $ZYNTHIAN"
-ssh "$ZYNTHIAN" "ZYN_URIS='${uris[*]}' bash -s" <<'REMOTE'
+read -r -d '' body <<'REMOTE' || true
 set -e
 source /zynthian/config/zynthian_envars.sh >/dev/null 2>&1
 cd /tmp
@@ -51,3 +62,11 @@ for uri in $ZYN_URIS; do
 done
 rm -f /tmp/zyn_rescan.py
 REMOTE
+
+if [[ "$ZYNTHIAN" == "local" ]]; then
+  echo "==> Rescanning presets on this Zynthian"
+  ZYN_URIS="${uris[*]}" bash -c "$body"
+else
+  echo "==> Rescanning presets on $ZYNTHIAN"
+  ssh "$ZYNTHIAN" "ZYN_URIS='${uris[*]}' bash -s" <<<"$body"
+fi

@@ -77,7 +77,12 @@ rescan without redeploying:
 ```
 
 It touches only the named plugin's cache; a scan can still only report presets the bundle's
-manifest declares or points at.
+manifest declares or points at. Copied to the Zynthian it runs there directly, without ssh:
+
+```
+scp resources/lv2-presets/zynthian-rescan-presets.sh root@zynthian.local:/root/my_scripts/
+ssh root@zynthian.local /root/my_scripts/zynthian-rescan-presets.sh
+```
 
 ### CPU tuning
 
