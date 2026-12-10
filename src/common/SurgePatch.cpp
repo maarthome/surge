@@ -20,6 +20,8 @@
  * https://github.com/surge-synthesizer/surge
  */
 
+#include <cmath>
+#include <cstring>
 #include <iostream>
 #include <list>
 #include <locale>
@@ -1113,12 +1115,66 @@ void SurgePatch::copy_globaldata(pdata *d)
 }
 // pdata scenedata[n_scenes][n_scene_params];
 
+namespace
+{
+// a patch can carry any value, but the engine indexes tables and pools with them
+void sanitizeStreamedValue(Parameter &p)
+{
+    if (p.ctrltype == ct_none)
+    {
+        return;
+    }
+
+    switch (p.valtype)
+    {
+    case vt_int:
+        p.val.i = std::clamp(p.val.i, p.val_min.i, p.val_max.i);
+        break;
+    case vt_bool:
+    {
+        // the streamed int lands in val.i, and any byte but 0 or 1 is not a bool
+        unsigned char raw;
+        memcpy(&raw, &p.val.b, 1);
+        if (raw > 1)
+        {
+            p.val.b = true;
+        }
+        break;
+    }
+    case vt_float:
+        if (!std::isfinite(p.val.f))
+        {
+            p.val.f = p.val_default.f;
+        }
+        break;
+    }
+}
+} // namespace
+
 void SurgePatch::update_controls(
     bool init,
     void *init_osc,     // init_osc is the pointer to the data structure of a particular osc to init
     bool from_streaming // we are loading from a patch
 )
 {
+    if (from_streaming)
+    {
+        // all values are sanitized below, but that relies on a correct spawn of the
+        // oscillator and fx type, so pre-sanitize the type values
+        for (auto &sc : scene)
+        {
+            for (auto &o : sc.osc)
+            {
+                sanitizeStreamedValue(o.type);
+            }
+        }
+
+        for (auto &f : fx)
+        {
+            sanitizeStreamedValue(f.type);
+        }
+    }
+
     int sn = 0;
     for (auto &sc : scene)
     {
@@ -1163,6 +1219,11 @@ void SurgePatch::update_controls(
                     delete t_fx;
                 }
             }
+        }
+
+        for (auto *p : param_ptr)
+        {
+            sanitizeStreamedValue(*p);
         }
     }
 }
@@ -1432,12 +1493,13 @@ unsigned int SurgePatch::save_patch(void **data)
                 wth[sc][osc].flags = mech::endian_write_int16LE(wth[sc][osc].flags | wtf_int16);
 
                 memcpy(dw, &wth[sc][osc], sizeof(wt_header));
-                short *fp = (short *)(char *)(dw + sizeof(wt_header));
+                // the xml before it leaves this at any byte offset
+                char *fp = dw + sizeof(wt_header);
 
                 for (int j = 0; j < n_tables; j++)
                 {
                     mech::endian_copyblock16LE(
-                        &fp[j * n_samples],
+                        fp + sizeof(int16_t) * j * n_samples,
                         &scene[sc].osc[osc].wt.TableI16WeakPointers[0][j][FIRoffsetI16], n_samples);
                 }
                 dw += wtsize;
@@ -2879,6 +2941,12 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
     {
         for (int u = 0; u < n_filterunits_per_scene; u++)
         {
+            auto &ft = sc.filterunit[u].type.val.i;
+            if (ft < 0 || ft >= sst::filters::num_filter_types)
+            {
+                ft = sst::filters::fut_none;
+            }
+
             sc.filterunit[u].subtype.val.i =
                 limit_range(sc.filterunit[u].subtype.val.i, 0,
                             max(0, sst::filters::fut_subcount[sc.filterunit[u].type.val.i] - 1));
@@ -4837,16 +4905,19 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
     ms->n_activeSegments = 0;
     if (p->QueryIntAttribute("activeSegments", &v) == TIXML_SUCCESS)
         ms->n_activeSegments = v;
-    if (p->QueryIntAttribute("endpointMode", &v) == TIXML_SUCCESS)
+    if (p->QueryIntAttribute("endpointMode", &v) == TIXML_SUCCESS &&
+        within_range(MSEGStorage::LOCKED, v, MSEGStorage::FREE))
         ms->endpointMode = (MSEGStorage::EndpointMode)v;
     else
         ms->endpointMode = MSEGStorage::EndpointMode::FREE;
-    if (p->QueryIntAttribute("editMode", &v) == TIXML_SUCCESS)
+    if (p->QueryIntAttribute("editMode", &v) == TIXML_SUCCESS &&
+        within_range(MSEGStorage::ENVELOPE, v, MSEGStorage::LFO))
         ms->editMode = (MSEGStorage::EditMode)v;
     else
         ms->editMode = MSEGStorage::ENVELOPE;
 
-    if (p->QueryIntAttribute("loopMode", &v) == TIXML_SUCCESS)
+    if (p->QueryIntAttribute("loopMode", &v) == TIXML_SUCCESS &&
+        within_range(MSEGStorage::ONESHOT, v, MSEGStorage::GATED_LOOP))
         ms->loopMode = (MSEGStorage::LoopMode)v;
     else
         ms->loopMode = MSEGStorage::LoopMode::LOOP;
@@ -4904,11 +4975,11 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
         ms->axisWidth = -1;
 
     auto segs = TINYXML_SAFE_TO_ELEMENT(p->FirstChild("segments"));
+    int idx = 0;
     if (segs)
     {
         auto seg = TINYXML_SAFE_TO_ELEMENT(segs->FirstChild("segment"));
-        int idx = 0;
-        while (seg)
+        while (seg && idx < max_msegs)
         {
             double d;
 #define MSGF(x)                                                                                    \
@@ -4920,8 +4991,9 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
             MSGF(cpv);
             MSGF(nv1);
 
-            int t = 0;
-            if (seg->QueryIntAttribute("type", &v) == TIXML_SUCCESS)
+            int t = MSEGStorage::segment::LINEAR;
+            if (seg->QueryIntAttribute("type", &v) == TIXML_SUCCESS &&
+                within_range(MSEGStorage::segment::LINEAR, v, MSEGStorage::segment::RATCHET_8))
                 t = v;
             ms->segments[idx].type = (MSEGStorage::segment::Type)t;
 
@@ -4954,6 +5026,13 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
             std::cout << "BAD RESTORE " << _D(idx) << _D(ms->n_activeSegments) << std::endl;
         }
     }
+
+    // the count can only cover segments we actually read
+    if (ms->n_activeSegments < 0 || ms->n_activeSegments > idx)
+    {
+        ms->n_activeSegments = idx;
+    }
+
     // Rebuild cache
     Surge::MSEG::rebuildCache(ms);
 }
@@ -5047,8 +5126,10 @@ void SurgePatch::formulaToXMLElement(FormulaModulatorStorage *fs, TiXmlElement &
 
 void SurgePatch::formulaFromXMLElement(FormulaModulatorStorage *fs, TiXmlElement *parent) const
 {
-    auto fb64 = parent->Attribute("formula");
-    fs->setFormula(Surge::Storage::base64_decode(fb64));
+    if (auto fb64 = parent->Attribute("formula"))
+    {
+        fs->setFormula(Surge::Storage::base64_decode(fb64));
+    }
 
     int interp;
     fs->interpreter = FormulaModulatorStorage::LUA;

@@ -212,6 +212,18 @@ SurgeSynthProcessor::SurgeSynthProcessor()
 
     if (wrapperType == wrapperType_LV2)
         syncThread = std::thread([this]() { syncLoop(); });
+
+    hostStateNotifier = std::make_unique<HostStateNotifier>(*this);
+    hostStateNotifier->startTimer(100);
+}
+
+void SurgeSynthProcessor::HostStateNotifier::timerCallback()
+{
+    if (std::atomic_exchange(&processor.surge->storage.hostStateChanged, false))
+    {
+        processor.updateHostDisplay(
+            juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+    }
 }
 
 void SurgeSynthProcessor::buildModPatchList()
@@ -1118,6 +1130,7 @@ void SurgeSynthProcessor::processBlockOSC()
         {
             surge->setModDepth01(om->param->id, (modsources)om->ival, om->scene, om->index,
                                  om->fval);
+            surge->storage.markHostStateChanged();
         }
         break;
 
@@ -1125,6 +1138,7 @@ void SurgeSynthProcessor::processBlockOSC()
         {
             bool mute = om->fval > 0.0;
             surge->muteModulation(om->param->id, (modsources)om->ival, om->scene, om->index, mute);
+            surge->storage.markHostStateChanged();
         }
         break;
 
@@ -1144,7 +1158,7 @@ void SurgeSynthProcessor::processBlockOSC()
 
             surge->storage.getPatch().fx_disable.val.i = newDisabledMask;
             surge->fx_suspend_bitmask = newDisabledMask;
-            surge->storage.getPatch().isDirty = true;
+            surge->storage.markPatchEdited();
             surge->refresh_editor = true;
         }
         break;
@@ -1153,7 +1167,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->absolute != (bool)om->on)
             {
                 om->param->absolute = om->on;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 parameterInfoUpdated = true;
                 surge->queueForRefresh(om->param->id);
             }
@@ -1163,7 +1177,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->temposync != (bool)om->on)
             {
                 om->param->temposync = om->on;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 parameterInfoUpdated = true;
                 surge->queueForRefresh(om->param->id);
             }
@@ -1177,7 +1191,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->deactivated != disabled)
             {
                 om->param->deactivated = disabled;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 surge->queueForRefresh(om->param->id);
             }
         }
@@ -1187,7 +1201,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->extend_range != om->on)
             {
                 om->param->extend_range = om->on;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 parameterInfoUpdated = true;
                 surge->queueForRefresh(om->param->id);
             }
@@ -1197,7 +1211,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->deform_type != om->ival)
             {
                 om->param->deform_type = om->ival;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 parameterInfoUpdated = true;
                 surge->queueForRefresh(om->param->id);
             }
@@ -1207,7 +1221,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->porta_constrate != om->on)
             {
                 om->param->porta_constrate = om->on;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 surge->queueForRefresh(om->param->id);
             }
             break;
@@ -1216,7 +1230,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->porta_gliss != om->on)
             {
                 om->param->porta_gliss = om->on;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 surge->queueForRefresh(om->param->id);
             }
             break;
@@ -1225,7 +1239,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->porta_retrigger != om->on)
             {
                 om->param->porta_retrigger = om->on;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 surge->queueForRefresh(om->param->id);
             }
             break;
@@ -1234,7 +1248,7 @@ void SurgeSynthProcessor::processBlockOSC()
             if (om->param->porta_curve != om->ival)
             {
                 om->param->porta_curve = om->ival;
-                surge->storage.getPatch().isDirty = true;
+                surge->storage.markPatchEdited();
                 surge->queueForRefresh(om->param->id);
             }
             break;
