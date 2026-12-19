@@ -196,6 +196,8 @@ class SurgeGUIEditor : public Surge::GUI::IComponentTagValue::Listener,
     void setupKeymapManager();
     bool keyPressed(const juce::KeyPress &key, juce::Component *originatingComponent) override;
     std::string getShortcutDescription(const Surge::GUI::KeyboardActions action);
+    // The bound key, even when the shortcut or all shortcuts are turned off; empty if unbound
+    std::string getShortcutKeyDescription(const Surge::GUI::KeyboardActions action);
 
     bool debugFocus{false};
     void globalFocusChanged(juce::Component *fc) override;
@@ -223,6 +225,27 @@ class SurgeGUIEditor : public Surge::GUI::IComponentTagValue::Listener,
 
     void createMIDILearnMenuEntries(juce::PopupMenu &parentMenu, const LearnMode learn_mode,
                                     const int ccid, Surge::GUI::IComponentTagValue *control);
+
+    // all learns start and abort here, so idle() can tell a success from a cancel
+    void beginMidiLearn(const LearnMode mode, const int idx, juce::Component *target);
+    void cancelMidiLearn();
+    bool isMidiLearnActive() const;
+    void learnMidiForTargetControl();
+    // hovered or focused, as MenuAndEditKeybindingsFollowKeyboardFocus says
+    juce::Component *keyboardActionTarget();
+    bool midiLearnModeFor(Surge::GUI::IComponentTagValue *control, LearnMode &mode, int &idx);
+    std::string midiLearnTargetName(const LearnMode mode, const int idx,
+                                    juce::Component *target = nullptr);
+    std::string midiLearnResultText(const LearnMode mode, const int idx);
+    void updatePendingMidiLearn();
+
+    struct PendingMidiLearn
+    {
+        bool active{false};
+        LearnMode mode{param_cc};
+        int idx{-1};
+        std::string name;
+    } pendingMidiLearn;
 
     void changeSelectedOsc(int value);
     void changeSelectedScene(int value);
