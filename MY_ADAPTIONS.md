@@ -8,30 +8,39 @@ Companion repo: `maarthome/pi-stomp`, branch `My_Changes` (see its `MY_CHANGES.m
 
 | Area | Where | What it does |
 |---|---|---|
-| Build + deploy script | `build-lv2-pi.sh` | Updates, builds the LV2 bundle, installs to `~/.lv2`, deploys to the pi-Stomp (rsync + restart of mod-host/mod-ui). Asks whether to install patches/wavetables (installs after 20 s without an answer). |
+| Build script | `build-surge.sh` | Updates the checkout and builds the LV2 bundles. Pi 5 (`-mcpu=cortex-a76`) by default, `--pi4` for the PiPedal; each tuning in its own `build-lv2-<tuning>` folder. Copies nothing to a device. |
+| Deploy script | `deploy-surge.sh` | Installs a finished build on the pi-Stomp, Zynthian, PiPedal and this dev Pi; all four when given no arguments. Asks whether to copy patches/wavetables (copies after 20 s without an answer). A device that is off, or has no build for its CPU, is skipped and listed at the end. |
 | MOD panel (web UI in mod-ui) | `resources/modgui/surge-xt/` (`javascript-surge-xt.js`, `stylesheet-surge-xt.css`, `icon-surge-xt.html`) | 1100x640 panel that looks like Surge's own GUI: scene, two filters with their frequency-response curves (F1 orange, F2 blue), mixer, filter and amp envelopes (A=0 goes straight up), macros across the bottom, GUI/bypass buttons top right. Parameters are set directly through `patch_set`, no MIDI. |
-| Hardware display (pi-Stomp) | `plugins/surge_xt/__init__.py` in `maarthome/pi-stomp` (see its `MY_CHANGES.md`); `surge-patches.json` written into the bundle by `build-lv2-pi.sh` (`resources/modgui/surge-xt/gen-patchlist.py`) | The pi-Stomp edits Surge XT's own LV2 patch properties (`patch_set`), not control ports and not MIDI. Top row = patch picker (category menu, My presets), then 48 parameters in playing order. The values follow patch loads and edits in the Surge GUI. The parameter list and order live in the pi-Stomp repo (`_KNOBS`). |
+| Hardware display (pi-Stomp) | `plugins/surge_xt/__init__.py` in `maarthome/pi-stomp` (see its `MY_CHANGES.md`); `surge-patches.json` written into the bundle by `build-surge.sh` (`resources/modgui/surge-xt/gen-patchlist.py`) | The pi-Stomp edits Surge XT's own LV2 patch properties (`patch_set`), not control ports and not MIDI. Top row = patch picker (category menu, My presets), then 48 parameters in playing order. The values follow patch loads and edits in the Surge GUI. The parameter list and order live in the pi-Stomp repo (`_KNOBS`). |
 | GUI switch / VNC editor | `resources/modgui/surge-xt/x11/`, `src/surge-xt/SurgeSynthProcessor.cpp/.h` | The "GUI" button starts the real Surge editor in a VNC/web page on the pi-Stomp. Both instances stay in sync through files in `/tmp/surge-sync` (state stays as it is, preset is not reset to init). Mouse pointer is visible in VNC. |
 | Old "Surge XT Knobs" plugin | `resources/lv2-knobs/surge_xt_knobs.c` | Earlier approach (LV2 knobs -> MIDI CC). Obsolete, off by default. `--knobs` / `WITH_KNOBS=1` builds it. |
 
 How the display stays in sync: `SurgeSynthProcessor::syncLoop()` announces every changed Surge parameter to the
 host (`sendValueChangedMessageToListeners`, in batches), so mod-ui sends a `patch_set` for each one and the pi-Stomp
 updates its rows. The old 48-control-port JUCE patch (`resources/patches/juce-lv2-control-ports.patch`) is obsolete;
-`build-lv2-pi.sh` takes it out of `libs/JUCE` if it is still applied.
+`build-surge.sh` takes it out of `libs/JUCE` if it is still applied.
 
 ## 2. Procedures
 
 ### Build and deploy
 
+Building and deploying are two scripts. Either one with `-?` lists its options; `deploy-surge.sh -?`
+also lists the folders every device installs into.
+
 ```
-cd ~/git/surge
-JOBS=4 ./build-lv2-pi.sh --deploy            # update, build, install here, copy to the pi-Stomp
-JOBS=4 ./build-lv2-pi.sh --deploy --x11      # also (re)install the VNC "GUI" helper on the pi-Stomp
-JOBS=4 ./build-lv2-pi.sh --no-tune          # generic build (default is tuned for the Pi 5: -mcpu=cortex-a76, will not run on a Pi 4)
-JOBS=4 ./build-lv2-pi.sh --deploy --zynthian # also copy to the Zynthian (root@zynthian.local)
-./build-lv2-pi.sh --deploy-only              # only copy the last build
-./build-lv2-pi.sh --zynthian-only            # only copy the last build to the Zynthian
+cd ~/git/maarthome/surge
+JOBS=4 ./build-surge.sh                      # update and build for the Pi 5
+./deploy-surge.sh                            # copy to pi-Stomp, Zynthian, PiPedal and this Pi
+./deploy-surge.sh --pistomp                  # one device only (flags combine)
+./deploy-surge.sh --pistomp --x11            # also (re)install the VNC "GUI" helper there
+./deploy-surge.sh --dry-run                  # show what would be copied where, change nothing
+JOBS=4 ./build-surge.sh --pi4                # the PiPedal is a Pi 4 and needs its own build
+JOBS=4 ./build-surge.sh --pi5 --pi4          # both tunings in one run
 ```
+
+The PiPedal is the only Pi 4. A plain `build-surge.sh` makes no `cortex-a72` build, so a plain
+`deploy-surge.sh` skips the PiPedal and says so at the end (exit code 1); `build-surge.sh --pi4`
+first, and it is deployed with the rest.
 
 The Zynthian copy puts the bundles in `/usr/local/lib/lv2` (not `/usr/lib/lv2`, which makes
 Zynthian report duplicate plugins) and the factory patches in `/usr/local/share/surge-xt`.
@@ -93,12 +102,16 @@ by voice count before buffer drops rather than by the flag. The script skips the
 non-aarch64 host and when the compiler rejects it.
 
 ```
-./build-lv2-pi.sh --no-tune                  # generic armv8-a, runs on a Pi 4 too
-TUNE_CPU=cortex-a72 ./build-lv2-pi.sh        # tune for a Pi 4 instead
+./build-surge.sh --generic                   # untuned armv8-a, runs on any 64-bit Pi
+./build-surge.sh --pi4                       # tune for the Pi 4 (cortex-a72) instead
 ```
 
-Changing the tuning reconfigures CMake, which rebuilds everything. `--deb` reads the setting out
-of the build's `CMakeCache.txt` and records it in the package description.
+Each tuning has its own build folder - `build-lv2-a76`, `build-lv2-a72`, `build-lv2-generic` - so
+switching between them does not reconfigure CMake and rebuild everything, and both builds can sit
+there at once. `--deb` records the tuning in the package description and in the file name.
+
+Moving the checkout (as `~/git` -> `~/git/maarthome` did) leaves a build folder pointing at the old
+path, which makes CMake refuse to configure. `build-surge.sh` notices that and removes the folder.
 
 ### Change the order, names or set of parameters on the display
 
@@ -110,18 +123,19 @@ have to be re-added to the pedalboard.
 
 - Layout and controls: `resources/modgui/surge-xt/javascript-surge-xt.js` (`KNOBS` table: key -> parameter, label, type, options; layout in `build()`; graphs in `drawFilters()` and `drawEnv()`).
 - Look: `stylesheet-surge-xt.css`. Size: `--panel-scale N` (1.0 = 1100x640).
-- Deploy with `./build-lv2-pi.sh --deploy-only`; reload the mod-ui page.
+- Deploy with `./deploy-surge.sh --pistomp`; reload the mod-ui page.
 
 ### Optional: old MIDI knobs plugin
 
 ```
-JOBS=4 ./build-lv2-pi.sh --deploy --knobs
+JOBS=4 ./build-surge.sh --knobs
+./deploy-surge.sh
 ```
 
 ## 3. Troubleshooting
 
 - Display shows no Surge parameters: update the pi-Stomp software (`./deploy.sh` in `pi-stomp`) and restart it; the plugin URI must be `https://surge-synthesizer.github.io/lv2/surge-xt`.
-- Patch row shows a bar instead of a name, or the menu does not open: `surge-patches.json` is missing from the `Surge XT.lv2` bundle on the pi-Stomp; run `./build-lv2-pi.sh --deploy`.
+- Patch row shows a bar instead of a name, or the menu does not open: `surge-patches.json` is missing from the `Surge XT.lv2` bundle on the pi-Stomp; run `./build-surge.sh && ./deploy-surge.sh --pistomp`.
 - Values on the display look stale after loading a patch: they follow Surge's own change notices (about half a second per 50 parameters); wait a moment.
 - Sync/CC logs: `/tmp/surge-sync/log`, `/tmp/surge-cc.log` (on the pi-Stomp).
 - Package installs on the dev Pi: never install `jackd2` on the pi-Stomp, use `apt --no-remove`.
