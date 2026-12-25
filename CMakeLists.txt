@@ -4,6 +4,12 @@ cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "Minimum macOS version")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(BUILD_SHARED_LIBS)
+  message(WARNING "Overriding BUILD_SHARED_LIBS=ON: Surge XT always links its libraries statically")
+  set(BUILD_SHARED_LIBS OFF)
+endif()
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -18,7 +24,7 @@ if(NOT BUILD_TESTING)
   option(BUILD_TESTING "" OFF)
 endif()
 
-project(Surge VERSION 1.4.0 LANGUAGES C CXX)
+project(Surge VERSION 1.4.1 LANGUAGES C CXX)
 
 # Banner {{{
 message(STATUS "It's Surge XT version ${PROJECT_VERSION}, folks!")
